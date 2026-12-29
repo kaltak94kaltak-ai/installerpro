@@ -169,7 +169,7 @@ var $$ = function (s, r) { return Array.prototype.slice.call((r || document).que
 
 function defaults() {
   return {
-    v: 1,
+    v: 2,
     settings: { company: '', owner: '', street: '', zip: '', city: '', country: 'DE', phone: '', email: '', taxno: '', vatid: '', iban: '', bic: '', bank: '', rate: '55', vat: '19', currency: 'EUR', kleinunternehmer: false, taxNote: '', payDays: '14', logo: '' },
     customers: [], orders: [], quotes: [], invoices: [], times: [], checklists: [], damages: [],
     calc: null, inventory: [], msgLog: [], timer: null, lastBackup: ''
@@ -184,6 +184,77 @@ function idbOpen() {
 }
 function idbGet(k) { return new Promise(function (res, rej) { var t = IDB.transaction(STORE, 'readonly').objectStore(STORE).get(k); t.onsuccess = function () { res(t.result); }; t.onerror = function () { rej(t.error); }; }); }
 function idbPut(k, v) { return new Promise(function (res, rej) { var tx = IDB.transaction(STORE, 'readwrite'); tx.objectStore(STORE).put(v, k); tx.oncomplete = function () { res(); }; tx.onerror = function () { rej(tx.error); }; tx.onabort = function () { rej(tx.error); }; }); }
+/* ---- Datenmodell-Version und getrennte Foto-Ablage (ab Version 2) ----
+   Prinzip: Es wird nur ergänzt, nie gelöscht. Vor dem ersten Update liegt eine unveränderte Kopie des alten Stands
+   unter dem Schlüssel before_upgrade_v1. Fotos liegen als eigene Einträge photo:<id>; der Hauptstand enthält nur
+   noch Verweise. Im Arbeitsspeicher (S) bleiben die Fotos vollständig, deshalb ändert sich für alle Funktionen,
+   PDFs und Backups nichts. */
+var SCHEMA = 2, APP_VERSION = '2.0 (Phase 1)';
+var PHOTO_FIELDS = [['damages', 'photoData']];
+var PH_PREFIX = 'photo:', UPG_KEY = 'before_upgrade_v1';
+var photoSplit = false, storedPh = {}, phMissing = 0;
+function eachPhoto(st, fn) {
+  PHOTO_FIELDS.forEach(function (f) {
+    var arr = st && st[f[0]]; if (!Array.isArray(arr)) return;
+    arr.forEach(function (it) { var ps = it && it[f[1]]; if (Array.isArray(ps)) ps.forEach(function (p) { if (p && typeof p === 'object') fn(p); }); });
+  });
+}
+function prepareUpgrade(raw) {
+  photoSplit = false;
+  if (!IDB) return Promise.resolve();
+  if (!raw) { photoSplit = true; return Promise.resolve(); }                 /* frische Installation */
+  if ((raw.v || 1) >= SCHEMA) { photoSplit = true; return Promise.resolve(); }
+  return idbGet(UPG_KEY).then(function (ex) {
+    if (ex) return true;                                                      /* vorhandene Kopie nie überschreiben */
+    return idbPut(UPG_KEY, JSON.stringify({ at: new Date().toISOString(), from: raw.v || 1, state: raw })).then(function () { return true; });
+  }).then(function (ok) { photoSplit = !!ok; }, function () { photoSplit = false; });   /* ohne Kopie wird nichts umgebaut */
+}
+function hydratePhotos() {
+  var jobs = []; phMissing = 0;
+  eachPhoto(S, function (p) {
+    if (!p.id) p.id = uid();
+    if (p.data) { delete p.ph; return; }
+    if (p.ph) {
+      jobs.push(idbGet(PH_PREFIX + p.id).then(function (d) { if (typeof d === 'string' && d) { p.data = d; storedPh[p.id] = 1; delete p.ph; } else phMissing++; }, function () { phMissing++; }));
+    }
+  });
+  return Promise.all(jobs);
+}
+function stripState(tasks) {
+  var o = {}; for (var k in S) o[k] = S[k];
+  PHOTO_FIELDS.forEach(function (f) {
+    if (!Array.isArray(S[f[0]])) return;
+    o[f[0]] = S[f[0]].map(function (it) {
+      if (!it || !Array.isArray(it[f[1]])) return it;
+      var c = {}; for (var q in it) c[q] = it[q];
+      c[f[1]] = it[f[1]].map(function (p) {
+        if (!p || typeof p !== 'object') return p;
+        if (!p.id) p.id = uid();
+        if (p.data && typeof p.data === 'string' && !storedPh[p.id]) tasks.push({ id: p.id, data: p.data });
+        var s2 = {}; for (var z in p) if (z !== 'data') s2[z] = p[z]; s2.ph = 1; return s2;
+      });
+      return c;
+    });
+  });
+  o.v = SCHEMA;
+  return o;
+}
+function persistState() {
+  if (!photoSplit) return idbPut('state', S);
+  var tasks = [], snap = stripState(tasks);
+  return Promise.all(tasks.map(function (t) { return idbPut(PH_PREFIX + t.id, t.data).then(function () { storedPh[t.id] = 1; }); }))
+    .then(function () { return idbPut('state', snap); }, function () { return idbPut('state', S); });   /* Foto-Ablage fehlgeschlagen: alles wie bisher komplett speichern */
+}
+function purgePhotos() {
+  if (!IDB) return Promise.resolve();
+  return new Promise(function (res) {
+    try {
+      var tx = IDB.transaction(STORE, 'readwrite'), rq = tx.objectStore(STORE).openCursor(IDBKeyRange.bound(PH_PREFIX, PH_PREFIX + '\uffff'));
+      rq.onsuccess = function () { var c = rq.result; if (c) { c.delete(); c.continue(); } };
+      tx.oncomplete = tx.onerror = tx.onabort = function () { storedPh = {}; res(); };
+    } catch (e) { res(); }
+  });
+}
 function mergeState(raw) {
   var d = defaults();
   if (raw) for (var k in raw) {
@@ -191,21 +262,26 @@ function mergeState(raw) {
     else if (Array.isArray(d[k]) && !Array.isArray(raw[k])) { /* beschädigtes Feld: Standard behalten */ }
     else d[k] = raw[k];
   }
+  d.v = SCHEMA;
   return d;
 }
 function loadData() {
   return idbOpen().then(function (db) { IDB = db; return idbGet('state'); }).catch(function () { IDB = null; return null; }).then(function (raw) {
     if (!raw) { try { var l = localStorage.getItem(LS_KEY); if (l) raw = JSON.parse(l); } catch (e) { } }
-    S = mergeState(raw);
-    if (!IDB) { try { localStorage.setItem('fipk_probe', '1'); localStorage.removeItem('fipk_probe'); } catch (e) { memoryOnly = true; } }
-    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
+    return prepareUpgrade(raw).then(function () {
+      S = mergeState(raw);
+      return hydratePhotos();
+    }).then(function () {
+      if (!IDB) { try { localStorage.setItem('fipk_probe', '1'); localStorage.removeItem('fipk_probe'); } catch (e) { memoryOnly = true; } }
+      try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
+    });
   });
 }
 var saveTimer = null, saving = Promise.resolve();
 function saveNow() {
   clearTimeout(saveTimer);
   if (IDB) {
-    saving = saving.then(function () { return idbPut('state', S); }).then(function () { memoryOnly = false; setSaveState(true); }, function () { memoryOnly = true; setSaveState(false); });
+    saving = saving.then(function () { return persistState(); }).then(function () { memoryOnly = false; setSaveState(true); }, function () { memoryOnly = true; setSaveState(false); });
   } else {
     try { localStorage.setItem(LS_KEY, JSON.stringify(S)); memoryOnly = false; setSaveState(true); } catch (e) { memoryOnly = true; setSaveState(false); }
     saving = Promise.resolve();
@@ -1583,7 +1659,7 @@ function storageCardHTML() {
   var n = BK_KNOWN.map(function (k) { return bkCount(S, k) + ' ' + BK_LABELS[k]; }).join(' · ');
   var w = storageWarning();
   return '<div class="card"><h2>Speicherstatus</h2>' + (w ? '<p class="note warn">' + esc(w) + '</p>' : '') +
-    '<table class="kvt"><tr><td>Speicherart</td><td><b>' + esc(storageMode()) + '</b></td></tr><tr><td>Geöffnet über</td><td>' + esc(originKind()) + '</td></tr><tr><td>Dauerhaft geschützt</td><td id="stPers">wird geprüft …</td></tr><tr><td>Belegter Speicher</td><td id="stUse">–</td></tr><tr><td>Datenbestand</td><td>' + esc(n) + '</td></tr><tr><td>Letztes Backup</td><td>' + (S.lastBackup ? dateDE(S.lastBackup) : 'noch keines') + '</td></tr></table>' +
+    '<table class="kvt"><tr><td>Speicherart</td><td><b>' + esc(storageMode()) + '</b></td></tr><tr><td>Geöffnet über</td><td>' + esc(originKind()) + '</td></tr><tr><td>Dauerhaft geschützt</td><td id="stPers">wird geprüft …</td></tr><tr><td>Belegter Speicher</td><td id="stUse">–</td></tr><tr><td>Datenbestand</td><td>' + esc(n) + '</td></tr><tr><td>Letztes Backup</td><td>' + (S.lastBackup ? dateDE(S.lastBackup) : 'noch keines') + '</td></tr><tr><td>App-Version</td><td>' + esc(APP_VERSION) + '</td></tr>' + (phMissing ? '<tr><td>Fotos</td><td><b>' + phMissing + ' Foto(s) nicht gefunden</b></td></tr>' : '') + '</table>' +
     '<p class="muted">Ihre Daten gehören zu der Adresse, über die Sie die App öffnen. Wenn Sie die App aus einem anderen Ordner, einer neuen ZIP-Datei oder auf einem anderen Weg öffnen, kann der Speicher leer erscheinen. Ihre Daten sind dann nicht weg, sie liegen noch im alten Speicher. Mit einem Backup übertragen Sie sie.</p></div>';
 }
 function storageFill() {
@@ -1707,7 +1783,7 @@ registerView({ id: 'settings', title: 'Einstellungen & Daten', icon: 'set', rend
   function lp() { $('#logoPrev').innerHTML = s.logo ? '<img src="' + s.logo + '" style="max-height:60px"> <button class="bad sm" id="logoDel">Logo entfernen</button>' : ''; var b = $('#logoDel'); if (b) b.onclick = function () { s.logo = ''; save(); lp(); }; } lp();
   $('#logo').onchange = function () { var f = this.files[0]; if (!f) return; resizeImage(f, 500, 0.9).then(function (d) { s.logo = d; save(); lp(); toast('Logo gespeichert'); }, function () { toast('Bild konnte nicht gelesen werden.'); }); };
   backupBind(); storageFill();
-  $('#bDel').onclick = function () { if (confirmDel('ALLE Daten unwiderruflich löschen?\nErstellen Sie vorher ein Backup.') && confirmDel('Wirklich alle Daten löschen? Dies ist die letzte Rückfrage.')) { saveUndoCopy().then(function () { S = defaults(); resetEditIds(); return saveNow(); }).then(function () { toast('Alle Daten gelöscht'); rerender(); }); } };
+  $('#bDel').onclick = function () { if (confirmDel('ALLE Daten unwiderruflich löschen?\nErstellen Sie vorher ein Backup.') && confirmDel('Wirklich alle Daten löschen? Dies ist die letzte Rückfrage.')) { saveUndoCopy().then(function () { S = defaults(); resetEditIds(); return purgePhotos(); }).then(function () { return saveNow(); }).then(function () { toast('Alle Daten gelöscht'); rerender(); }); } };
 } });
 
 /* ===== Anleitung ===== */
