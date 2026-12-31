@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0B1F3A">
-<title>TEST InstallerPro Kit – Digitales Büro für Möbel- und Küchenmontage</title>
+<title>InstallerPro Kit – Digitales Büro für Möbel- und Küchenmontage</title>
 <style>:root{--navy:#0B1F3A;--navy2:#14305A;--blue:#3E7BD6;--blue2:#2E62B3;--soft:#E9F1FC;--soft2:#F3F7FD;--line:#D5E0EF;--bg:#F4F7FB;--text:#14233B;--muted:#5B6B82;--ok:#1B8F63;--warn:#C97A1E;--bad:#BF3F3F;--r:12px;--sh:0 1px 2px rgba(11,31,58,.06),0 6px 20px rgba(11,31,58,.06)}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
@@ -156,7 +156,7 @@ button,.btn,a.tile{touch-action:manipulation}
 
 .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;margin-top:8px}.pgrid .photo img{height:110px}
 .fbar{height:7px;background:var(--soft);border-radius:4px;margin:3px 0;overflow:hidden}.fbar i{display:block;height:100%}.fbar .in{background:var(--ok)}.fbar .ex{background:var(--warn)}
-</style></head><body><div style="position:fixed;bottom:0;left:0;right:0;z-index:99999;background:#b45309;color:#fff;font:600 12px sans-serif;text-align:center;padding:3px;pointer-events:none">TESTVERSION 2.6 – eigene Testdaten, nicht die echte App</div>
+</style></head><body>
 <div id="app"><aside id="side"><div class="brand">Installer <span>Pro Kit</span></div><nav id="nav"></nav><div class="foot">Daten nur auf diesem Gerät.<br>Backup nicht vergessen.</div></aside><div id="scrim"></div>
 <div id="main"><header id="top"><button id="menuBtn" class="ghost" aria-label="Menü" style="min-height:44px;padding:0 10px"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button><span class="ttl" id="ttl"></span><span id="savestate"></span></header><main id="view"></main></div></div>
 <div id="toast" role="status"></div><div id="printRoot"></div>
@@ -296,7 +296,7 @@ function girocodeText(name, iban, bic, amount, ref) {
 
 'use strict';
 /* ===== FURNITURE INSTALLER PRO KIT – Kern ===== */
-var LS_KEY = 'fipkT_data_v1';
+var LS_KEY = 'fipk_data_v1';
 var S = null;
 var memoryOnly = false;
 var $ = function (s, r) { return (r || document).querySelector(s); };
@@ -310,7 +310,7 @@ function defaults() {
     calc: null, inventory: [], msgLog: [], timer: null, lastBackup: ''
   };
 }
-var IDB = null, DB_NAME = 'fipkT_db', STORE = 'kv';
+var IDB = null, DB_NAME = 'fipk_db', STORE = 'kv';
 function idbOpen() {
   return new Promise(function (res, rej) {
     try { var r = indexedDB.open(DB_NAME, 1); r.onupgradeneeded = function () { r.result.createObjectStore(STORE); }; r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; r.onblocked = function () { rej(new Error('blocked')); }; }
@@ -2096,13 +2096,13 @@ function mergeBackup(cur, inc) {
 /* ---- Sicherheitskopie (dauerhaft, vor jeder Wiederherstellung oder Löschung) ---- */
 function saveUndoCopy() {
   var raw = JSON.stringify({ at: new Date().toISOString(), state: S });
-  if (IDB) return idbPut(UNDO_KEY, raw).catch(function () { try { localStorage.setItem('fipkT_' + UNDO_KEY, raw); } catch (e) { } });
-  try { localStorage.setItem('fipkT_' + UNDO_KEY, raw); } catch (e) { }
+  if (IDB) return idbPut(UNDO_KEY, raw).catch(function () { try { localStorage.setItem('fipk_' + UNDO_KEY, raw); } catch (e) { } });
+  try { localStorage.setItem('fipk_' + UNDO_KEY, raw); } catch (e) { }
   return Promise.resolve();
 }
 function loadUndoCopy() {
   var p = IDB ? idbGet(UNDO_KEY).catch(function () { return null; }) : Promise.resolve(null);
-  return p.then(function (raw) { if (!raw) { try { raw = localStorage.getItem('fipkT_' + UNDO_KEY); } catch (e) { } } if (!raw) return null; try { return JSON.parse(raw); } catch (e) { return null; } });
+  return p.then(function (raw) { if (!raw) { try { raw = localStorage.getItem('fipk_' + UNDO_KEY); } catch (e) { } } if (!raw) return null; try { return JSON.parse(raw); } catch (e) { return null; } });
 }
 function resetEditIds() { quoteEditId = invEditId = orderEditId = custEditId = chkEditId = dmgEditId = matEditId = null; }
 
